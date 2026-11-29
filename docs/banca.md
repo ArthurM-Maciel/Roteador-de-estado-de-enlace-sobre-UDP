@@ -254,3 +254,176 @@ usuário **sem enviar nada** (consulta a tabela antes de originar).
 - **"Por que exigir que os dois lados anunciem o enlace?"** Durante a
   convergência é normal um lado já ter atualizado e o outro não. Usar a aresta
   nesse intervalo rotearia por um enlace que o outro lado já abandonou.
+
+---
+
+# Banco ampliado — por área
+
+As oito perguntas acima foram feitas a **um** grupo. Podem vir outras. Este
+banco cobre a superfície inteira, organizado pelos critérios de avaliação.
+Respostas curtas de propósito: é para decorar a **forma**, não para ler.
+
+## Vizinhança (critério 1, 5%)
+
+**"Como você sabe que um vizinho caiu, se UDP não tem conexão?"**
+Não existe "cair a conexão" em UDP. A única evidência de que alguém está vivo é
+ele continuar falando. Por isso o HELLO periódico: o silêncio é o sinal.
+
+**"Por que 20 s e não 10 ou 30?"**
+20 = 4 × 5. Tolera até 3 HELLOs perdidos. Menos que isso e a rede oscila rota
+com qualquer perda de pacote; muito mais e a convergência fica lenta à toa.
+
+**"Você manda HELLO para vizinho que está inativo?"**
+Mando, para todos os configurados. É exatamente assim que um vizinho que voltou
+é redescoberto — se eu só mandasse para os ativos, ninguém nunca voltaria.
+
+**"Um vizinho configurado mas desligado aparece no seu LSP?"**
+Não. Só vizinho **ativo** entra no LSP. O arquivo diz quem poderia ser vizinho;
+o LSP anuncia quem de fato está.
+
+**"Por que o HELLO carrega o endereço virtual?"**
+Para associar o endereço virtual ao par (IP real, porta) de onde ele veio. É a
+tradução que o encaminhamento usa: a tabela diz "mande para 10.7.2.1", e o
+`sendto` precisa de IP e porta.
+
+## LSPs e inundação (critério 2, 20%)
+
+**"O que é a LSDB? É igual em todos os roteadores?"**
+É a base de estados de enlace: o conjunto dos anúncios de todos. Sim, é igual —
+e é por isso que cada um pode calcular a rota sozinho.
+
+**"Por que não altera a sequência ao repassar LSP de outro?"**
+O número pertence a quem gerou. Alterar quebraria a detecção de cópia na rede
+inteira.
+
+**"Por que não reenviar para quem mandou?"**
+Ele acabou de me mandar, já tem. Corta o eco imediato e reduz o tráfego.
+
+**"Por que mandar a LSDB inteira para um vizinho novo?"**
+Senão ele só conheceria cada roteador quando a renovação daquele roteador
+chegasse — até 30 s por roteador. Com a sincronização, ele converge em ~1 s.
+
+**"E se um LSP se perder? Não tem confirmação."**
+A LSDB fica divergente até a **renovação de 30 s** daquele roteador. Não há ACK
+nem retransmissão — a renovação periódica e a sincronização com vizinho novo
+são os dois únicos mecanismos de recuperação.
+
+**"Por que o LSP de um roteador morto fica 90 s na base? Por que não remover
+quando o vizinho cai?"**
+Porque cair o **enlace comigo** não significa que o **roteador** morreu. Ele
+pode continuar vivo e alcançável por outro caminho. Eu removo ele do *meu* LSP
+(era meu enlace), mas o LSP *dele* só sai quando para de ser renovado.
+
+**"Quantos LSPs circulam quando um vizinho cai?"**
+Medimos 18 pacotes na janela de reconvergência. Em vetor distância seriam mais
+rodadas e com risco de *count-to-infinity*, porque lá cada um propaga conclusão,
+não observação.
+
+## Tabela de roteamento (critério 3, 15%)
+
+As nove perguntas do Dijkstra estão no README, seção "Banco de perguntas".
+Acrescente estas:
+
+**"Por que a tabela indexa por rede e não por roteador?"**
+Porque cada roteador responde por uma /24 inteira. Não há host real: 10.7.1.1 e
+10.7.1.50 são ambos atendidos pelo roteador 10.7.1.1.
+
+**"Quando a tabela é recalculada?"**
+Sempre que a LSDB muda — LSP novo aceito, LSP envelhecido, vizinho entrando ou
+saindo. Nunca em intervalo fixo.
+
+## Encaminhamento (critério 4, 10%)
+
+**"Onde o TTL é decrementado? Por que não aqui também?"**
+Só no caminho de encaminhamento. Pacote destinado à minha própria rede é
+entregue sem decremento, mesmo com TTL 1.
+
+**"E se o próximo salto cair entre o cálculo da tabela e o envio?"**
+O envio falha de forma controlada: se o próximo salto não está mais ativo, o
+pacote é descartado com log, em vez de estourar. A tabela se corrige no próximo
+recálculo.
+
+**"Por que consultar a tabela antes de originar um pacote?"**
+Para informar destino inalcançável ao usuário **sem colocar o pacote na rede**.
+Não adianta enviar para ele morrer no caminho.
+
+## ICMP (critério 5, 15%)
+
+**"Por que a origem da resposta de eco é o destino do pedido?"**
+Porque quem foi pingado é aquele endereço. Se pingarem 10.7.1.50, a resposta sai
+de 10.7.1.50 — o roteador representa toda a /24.
+
+**"Como casa resposta com pedido?"**
+Pelo `id`, escolhido pela origem. A resposta e as mensagens de erro copiam o id
+do pacote que as provocou. É com ele que calculo o RTT e dou timeout em 2 s.
+
+**"Ping com TTL 1 para um vizinho direto — o que acontece?"**
+Responde eco normalmente. O destino é a rede dele, então ele entrega sem
+decrementar. TTL 1 só mata pacote que está de **passagem**.
+
+**"Por que nunca gerar erro em resposta a erro?"**
+Para evitar tempestade: um ICMP 11 que se perde ou que não tem rota geraria
+outro erro, e assim por diante. É a regra do ICMP real.
+
+## Robustez e observabilidade (critério 6, 5%)
+
+**"O que acontece com um pacote malformado?"**
+É descartado com log, sem derrubar o roteador. O parser nunca levanta exceção:
+devolve `None`, e `None` significa descarta.
+
+**"E um pacote de origem desconhecida?"**
+Descartado antes do parse. Só aceito de pares (IP, porta) que estão na minha
+lista de vizinhos.
+
+**"Por que ASCII?"**
+Exigência do enunciado, e é o que torna a interoperabilidade possível: o
+Wireshark mostra tudo legível, e não há ambiguidade de codificação entre
+implementações.
+
+## Concorrência
+
+**"Quantas threads? Por quê?"**
+Três: recepção (bloqueia no `recvfrom`), temporizadores (tick de 1 s) e CLI
+(bloqueia no `input`). Cada uma bloqueia em algo diferente; com uma só, um
+bloqueio pararia o roteador inteiro.
+
+**"Onde está a exclusão mútua?"**
+Um `RLock` global protegendo vizinhança, LSDB e tabela. Um lock só porque a rede
+é minúscula e o custo de uma corrida é muito maior que o de contenção.
+
+## Perguntas de projeto ("o que você faria se...")
+
+É a categoria da pergunta 4. Não tem resposta no código — tem que raciocinar.
+
+**"E se a rede tivesse 100 roteadores?"**
+A inundação cresce com o número de enlaces e a LSDB com o de roteadores; o
+Dijkstra continua barato. O OSPF resolve isso dividindo em **áreas**, para que
+um LSP não precise atravessar a rede inteira.
+
+**"E se um custo fosse negativo?"**
+Dijkstra deixa de valer — a garantia de que a distância é definitiva ao sair da
+fila depende de custos não-negativos. Precisaria de Bellman-Ford.
+
+**"Como usar dois caminhos de mesmo custo ao mesmo tempo?"**
+Guardar vários próximos saltos por destino em vez de um, e distribuir — é o que
+se chama ECMP. Hoje nós desempatamos pelo menor endereço, de propósito, para a
+saída ser determinística e bater com a conta do relatório.
+
+**"Como detectar um roteador que mente no LSP?"**
+Não dá, no nosso modelo — estado de enlace confia em quem anuncia. Mitigação
+parcial: exigir bidirecionalidade, que é o que fazemos (um enlace só entra no
+grafo se os dois lados o anunciarem). Autenticação de LSP seria o passo
+seguinte, e o OSPF tem isso.
+
+**"Por que não TCP?"**
+Exigência do enunciado — mas faz sentido: seriam N conexões para manter,
+handshake a cada vizinho, e ainda assim seria preciso um HELLO, porque conexão
+aberta não prova que o processo do outro lado está funcionando.
+
+## Interoperabilidade (critério 7, 10%)
+
+**"O que poderia dar errado com a implementação do outro grupo?"**
+Três coisas, nessa ordem de probabilidade: o LSP de lista vazia
+(`LSP:10.7.1.1:123:`), que em algumas linguagens é parseado com um campo a
+menos; codificação não-ASCII; e custo configurado diferente nos dois lados do
+enlace entre os grupos.
